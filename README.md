@@ -9,7 +9,7 @@
 
 **当前进度**　Windows V1.0 Alpha 已支持批量解析、逐局核对、历史统计和实时小窗。开局打法卡属于 V2。实时采集已在本机测试窗口跑通，仍需网易桌面客户端实测。
 
-[产品需求](docs/PRD.md) · [V1.0 Windows 技术设计](docs/TECHNICAL_DESIGN.md) · [长录像验证记录](docs/VALIDATION.md)
+[产品需求](docs/PRD.md) · [V1.0 Windows 技术设计](docs/TECHNICAL_DESIGN.md) · [93 场翻牌样本](samples/matches.json)
 
 ## 快速开始
 
@@ -44,6 +44,23 @@ uv run --frozen imaster --db sample.sqlite3
 ```
 
 中断后重新导入同一内容会从头解码，跳过已保存局次。手动编辑只影响该局。导出的 JSON 包含原路径和来源信息，分享前请检查。名录来源及许可见[资源说明](src/imaster/resources/NOTICE.md)。
+
+### 用样本验证推荐
+
+[`samples/matches.json`](samples/matches.json) 是三份录像的核对结果，共 93 场，含 6 场亮牌前结束的对局。它可以直接传给统计函数，无需原片或数据库。在仓库根目录运行以下命令可查询无禁选第二手。
+
+```powershell
+@'
+import json
+from pathlib import Path
+from imaster.stats import recommend
+
+rows = json.loads(Path("samples/matches.json").read_text(encoding="utf-8"))
+print(recommend(rows, "NO_BAN", None, ["禅心云外镜"], ["笼梦祸津神"]))
+'@ | uv run --frozen python -X utf8 -
+```
+
+`recording_id` 为匿名录像编号，`seq` 为片内局次。`bans` 按我方、对手排列，`ours` 和 `theirs` 按第一至第五手排列。5 场胜负未知，`result` 保留为 `null`。`manual = 1` 标记了 7 场补记胜负和 1 场推定补牌（第 40 号记录，对手首手推定为思金神）。后续新增对局保存在数据库中。
 
 ## 交付顺序
 
