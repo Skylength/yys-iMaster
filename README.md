@@ -9,7 +9,24 @@
 
 **当前进度**　Windows 版支持批量解析、逐局核对、历史统计和实时小窗。V2 预览可比较第三手变阵，按阵容查找技能依据，五手亮齐后展示本地打法卡。真实客户端的缩放、遮挡与延迟仍需实测。
 
-[产品需求](docs/PRD.md) · [V1.0 Windows 技术设计](docs/TECHNICAL_DESIGN.md) · [93 场翻牌样本](samples/matches.json)
+[产品需求](docs/PRD.md) · [V1.0 Windows 技术设计](docs/TECHNICAL_DESIGN.md) · [共享经验库](samples/experience.sqlite3) · [93 场翻牌样本](samples/matches.json)
+
+## 直接体验已有复盘
+
+[共享经验库](samples/experience.sqlite3) 收录 5 份录像的 165 场对局，其中 157 场完整翻牌，155 场有 AI 复盘，154 场有开局提示。库中还保留了三份、四份和五份录像的第三手变阵对比。查看已有内容无需原片、模型密钥或重新提炼。
+
+在 Windows 上使用源码时，先安装 Python 3.13 和 uv，在仓库根目录用 PowerShell 启动。下面的命令首次运行时创建一份独立的工作库，以后沿用这份副本。
+
+```powershell
+if (-not (Test-Path -LiteralPath .\experience.sqlite3)) {
+    Copy-Item -LiteralPath .\samples\experience.sqlite3 -Destination .\experience.sqlite3
+}
+uv run --frozen imaster --db .\experience.sqlite3
+```
+
+使用 Windows 客户端时，将共享库复制到自己的目录，在「设置」中选中副本并重启。双击「开局」列可查看单局复盘，点击「变阵对比」可查看第三手的选择分布。前 93 场与原有 JSON 样本相同，无需重复导入。
+
+共享库按 A 至 E 标记录像，保留局号、时间点、双方翻牌、胜负、模型结论和机制出处。原片路径、用户标签、识别图像、转写原文、技能全文和用量账单均已移除。F、A、S 编号仅供定位。请在副本中导入个人录像，勿将工作库提交到 Git。
 
 ## 快速开始
 

@@ -8,6 +8,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 *.sqlite*
+!/samples/experience.sqlite3
 *.db*
 *.mp4
 *.mkv
