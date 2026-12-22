@@ -109,6 +109,8 @@ class Watch(QThread):
             with history.library(self.path) as db:
                 tracker = Tracker(vision.Reader(), vision.Portraits(history.templates(db)))
             last = None
+            final_token = None
+            show_until = 0
             for stamp, frame in stream(self.hwnd, self.isInterruptionRequested):
                 ms = int(stamp * 1000)
                 data = None
@@ -117,8 +119,15 @@ class Watch(QThread):
                 else:
                     tracker.push(ms, frame)
                     game = tracker.game
+                    if game and game.shown == 5 and final_token != game.start_ms:
+                        final_token = game.start_ms
+                        show_until = ms + 12000
                     if game is None:
                         status = "已连接 · 等待斗技"
+                    elif game.shown == 5 and ms < show_until:
+                        data = game.state()
+                        data.update(shown=5, token=game.start_ms)
+                        status = "双方已亮齐"
                     elif tracker.stage == "battle" or ms - tracker.last_bp > 1300:
                         status = "战斗中或画面被遮挡 · 等待翻牌"
                     else:

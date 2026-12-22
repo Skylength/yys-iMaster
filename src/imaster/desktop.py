@@ -1,6 +1,8 @@
 """Windows 学习中心和实时置顶助手。"""
 
+import os
 import sys
+from html import escape
 from pathlib import Path
 from threading import Event
 
@@ -21,15 +23,18 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from . import history, importer, live, stats
+from . import coach, compare, history, importer, learn, live, review, stats, usage
 from .vision import ROSTER
 
 STYLE = """
@@ -248,6 +253,69 @@ class Batch(QThread):
             self.errors.append(str(ex))
 
 
+class Learning(Batch):
+    def __init__(self, path, ids, key, upgrade=False, paired=True):
+        super().__init__(path, [], "")
+        self.ids = ids
+        self.key = key
+        self.upgrade = upgrade
+        self.paired = paired
+        self.run_id = usage.new_run()
+
+    def run(self):
+        def report(text):
+            self.message.emit(text, -1)
+
+        try:
+            with history.library(self.path) as db:
+                rows = learn.sessions(db, ids=self.ids)
+                learn.extract(db, rows, progress=report, cancelled=lambda: not self.checkpoint())
+                if self.key and self.checkpoint():
+                    learn.distill(
+                        db,
+                        rows,
+                        self.key,
+                        upgrade=self.upgrade,
+                        paired=self.paired,
+                        run=self.run_id,
+                        progress=report,
+                        cancelled=lambda: not self.checkpoint(),
+                    )
+                if self.checkpoint():
+                    saved = history.lessons(db)
+                    count = sum(bool(saved.get(r["id"], {}).get("goal")) for r in rows)
+                    report(
+                        f"已处理 {len(rows)} 场，可用开局卡 {count} 张。"
+                        + usage.brief(db, coach.MODEL, self.run_id)
+                    )
+        except Exception as e:  # noqa: BLE001 在主窗口呈现后台任务错误
+            self.errors.append(str(e))
+            report("学习中断 · 已保存完成的阶段")
+        finally:
+            self.key = None
+
+
+class Comparison(Batch):
+    def __init__(self, path, report, key):
+        super().__init__(path, [], "")
+        self.report = report
+        self.key = key
+        self.run_id = usage.new_run()
+
+    def run(self):
+        try:
+            self.message.emit("正在汇总第三手的选择与例外条件…", -1)
+            with history.library(self.path) as db:
+                data = compare.explain(db, self.report, self.key, run=self.run_id)
+                bill = usage.brief(db, coach.MODEL, self.run_id)
+            self.message.emit(f"已提炼 {len(data['findings'])} 组机制假设。" + bill, 100)
+        except Exception as exc:  # noqa: BLE001 后台任务错误交付主窗口
+            self.errors.append(str(exc))
+            self.message.emit("对比未完成，本地统计仍可用。", 100)
+        finally:
+            self.key = None
+
+
 class Overlay(QWidget):
     closed = Signal()
 
@@ -269,6 +337,8 @@ class Overlay(QWidget):
             QPushButton:hover{background:#33516d}
         """)
         self.rows = []
+        self.lessons = {}
+        self.comparisons = {}
         self.current = None
         self.manual = {}
         v = QVBoxLayout(self)
@@ -285,7 +355,8 @@ class Overlay(QWidget):
         self.body.setTextFormat(Qt.TextFormat.RichText)
         v.addWidget(self.body)
         v.addStretch()
-        v.addWidget(label("频率来自选定录像。仅有一例时只展示当时的翻牌。", "note"))
+        self.footer = label("", "note")
+        v.addWidget(self.footer)
 
     def reset(self):
         self.current = None
@@ -315,6 +386,7 @@ class Overlay(QWidget):
         return d
 
     def display(self, status, data):
+        self.footer.setText("频率来自选定录像。仅有一例时只展示当时的翻牌。")
         self.fix.setEnabled(data is not None)
         self.stage.setText(status)
         self.body.clear()
@@ -340,7 +412,22 @@ class Overlay(QWidget):
             )
         )
         if n == 5:
+            self.footer.setText("仅匹配相同禁选和双方阵容。可在开局复盘中核对依据。")
             self.stage.setText("双方已亮齐")
+            hit = coach.lookup(self.rows, self.lessons, d)
+            if not hit:
+                self.body.setText("暂无同阵容开局经验")
+                return
+            exact, mid, lesson = hit
+            self.stage.setText("开局提示 · 模型推断")
+            lines = [f"参考 #{mid} · " + ("同阵容同顺序" if exact else "同阵容，翻牌顺序不同")]
+            for key in ("goal", "first", "second", "risk"):
+                if lesson[key]:
+                    lines.append(
+                        f'<font color="#72decf">{coach.FIELDS[key]}</font>　'
+                        + escape(lesson[key]["text"])
+                    )
+            self.body.setText("<br><br>".join(lines))
             return
         if (
             d["mode"] == "UNKNOWN"
@@ -374,6 +461,13 @@ class Overlay(QWidget):
                         s += f"　胜 {c['wins']}/{c['known']}"
                     parts.append(s)
             parts.append("")
+        if n == 2:
+            report, notes = self.comparisons.get(tuple(d["ours"]), (None, None))
+            tip = compare.hint(report, notes, d)
+            if tip:
+                parts.append(
+                    '<font color="#ffcb91">' + escape(tip).replace("\n", "<br>") + "</font>"
+                )
         self.body.setText("<br>".join(parts))
 
 
@@ -408,6 +502,7 @@ class MainWindow(QMainWindow):
                 self.selector,
                 self.choose,
                 self.launch,
+                button("AI 用量", self.show_usage),
                 button("设置", self.settings),
             )
         )
@@ -418,6 +513,8 @@ class MainWindow(QMainWindow):
         self.add = button("导入录像", self.select, True)
         self.folder = button("选择文件夹", self.select_folder)
         self.recheck = button("补读缺牌", self.recheck_history)
+        self.study_btn = button("学习打法", self.start_learning, True)
+        self.compare_btn = button("变阵对比", self.show_comparison)
         v.addLayout(line(label("学习中心", "title"), None, self.player, self.folder, self.add))
         self.note = label(
             "将 MP4 拖到窗口，或选择录像目录。导入时自动提取禁选、双方五手和胜负。", "note"
@@ -448,9 +545,9 @@ class MainWindow(QMainWindow):
         )
         self.summary = label("")
         v.addWidget(self.summary)
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
-            ["局次 / 起点", "禁选 · 我 / 敌", "我方 · 一至五手", "对手 · 一至五手", "结算"]
+            ["局次 / 起点", "禁选 · 我 / 敌", "我方 · 一至五手", "对手 · 一至五手", "结算", "开局"]
         )
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(64)
@@ -465,15 +562,21 @@ class MainWindow(QMainWindow):
             h.setSectionResizeMode(j, QHeaderView.ResizeMode.Stretch)
         self.table.setColumnWidth(0, 126)
         self.table.setColumnWidth(1, 145)
-        self.table.setColumnWidth(4, 100)
-        self.table.doubleClicked.connect(self.edit_game)
+        self.table.setColumnWidth(4, 84)
+        self.table.setColumnWidth(5, 90)
+        self.table.doubleClicked.connect(
+            lambda cell: self.show_review() if cell.column() == 5 else self.edit_game()
+        )
         v.addWidget(self.table, 1)
         v.addLayout(
             line(
-                label("双击对局核对名牌。参考范围同时用于右上角的实时助手。", "note"),
+                label("双击名牌可核对，双击开局列看复盘。", "note"),
                 None,
                 self.recheck,
                 button("核对选中局", self.edit_game),
+                button("开局复盘", self.show_review),
+                self.compare_btn,
+                self.study_btn,
             )
         )
         self.refresh_windows()
@@ -514,8 +617,15 @@ class MainWindow(QMainWindow):
         rid = self.source.currentData()
         with history.library(self.path) as db:
             rows = history.games(db, rid, player=values[0], team=values[1], patch=values[2])
-        done = {r["id"] for r in self.sources if r["status"] == "done"}
-        self.overlay.rows = [r for r in rows if r["recording_id"] in done]
+            self.overlay.lessons = history.lessons(db)
+            studied = {r[0] for r in db.execute("SELECT match_id FROM studies")}
+            done = {r["id"] for r in self.sources if r["status"] == "done"}
+            self.overlay.rows = [r for r in rows if r["recording_id"] in done]
+            self.overlay.comparisons = {}
+            for pair in compare.prefixes(self.overlay.rows):
+                data = compare.build(self.overlay.rows, pair)
+                if data:
+                    self.overlay.comparisons[pair] = (data, compare.cached(db, data))
         self.overlay.scope.setText(f"当前参考范围 · {len(self.overlay.rows)} 场")
         if self.overlay.current:
             self.overlay.display("", self.overlay.current)
@@ -539,12 +649,17 @@ class MainWindow(QMainWindow):
                 return "   ".join(units[:3]) + "\n" + "   ".join(units[3:])
 
             res = {"win": "胜利", "loss": "失败", None: "未知"}[r["result"]]
+            lesson = self.overlay.lessons.get(r["id"])
+            badge = "已提取" if r["id"] in studied else "—"
+            if lesson:
+                badge = "有提示" if lesson["goal"] else "仅复盘"
             parts = [
                 f"#{r['id']}  ·  {r['seq']} 局\n{clock(r['start_ms'])}",
                 ban,
                 "—" if history.early(r) else names(r["ours"]),
                 "—" if history.early(r) else names(r["theirs"]),
                 res + ("\n提前结束" if history.early(r) else "" if history.ready(r) else "\n待核"),
+                badge,
             ]
             for j, x in enumerate(parts):
                 cell = QTableWidgetItem(x)
@@ -558,6 +673,9 @@ class MainWindow(QMainWindow):
         self.populate()
 
     def edit_game(self):
+        if isinstance(self.batch, Learning):
+            self.note.setText("学习过程中请稍后再修正阵容。")
+            return
         i = self.table.currentRow()
         if i < 0:
             return
@@ -569,6 +687,174 @@ class MainWindow(QMainWindow):
             with history.library(self.path) as db:
                 history.correct(db, r["id"], **dlg.value)
             self.populate()
+
+    def show_review(self):
+        i = self.table.currentRow()
+        if i < 0:
+            self.note.setText("请先选择一场对局。")
+            return
+        r = self.listing[i]
+        with history.library(self.path) as db:
+            saved = history.study(db, r["id"])
+        if not saved:
+            self.note.setText("本局暂无复盘。点击「学习打法」提取已导入的完整对局。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"开局复盘  /  #{r['id']}　{clock(r['start_ms'])}")
+        dlg.resize(860, 670)
+        box = QVBoxLayout(dlg)
+        box.addWidget(label("我方　" + " · ".join(x or "？" for x in r["ours"])))
+        box.addWidget(label("对手　" + " · ".join(x or "？" for x in r["theirs"])))
+        tabs = QTabWidget()
+        box.addWidget(tabs)
+        for title, body in [
+            ("打法与出处", review.note(r, saved)),
+            ("录音转写 · 可能有误", review.transcript(saved)),
+        ]:
+            text = QPlainTextEdit()
+            text.setStyleSheet(
+                "QPlainTextEdit{padding:12px;background:white;border:none;font-size:11pt}"
+            )
+            text.setReadOnly(True)
+            text.setPlainText(body)
+            tabs.addTab(text, title)
+        if saved["storyboard"]:
+            panel = QScrollArea()
+            pix = QPixmap()
+            pix.loadFromData(saved["storyboard"])
+            im = QLabel()
+            im.setPixmap(pix)
+            panel.setWidget(im)
+            tabs.addTab(panel, "关键帧 · 原图")
+        box.addWidget(
+            label(f"本地缓存 · {saved['model'] or '未调用模型'}　画面解读和策略仅供参考。", "note")
+        )
+        dlg.exec()
+
+    def show_comparison(self):
+        groups = self.overlay.comparisons
+        if not groups:
+            self.note.setText("当前参考范围还没有同一开局下的两种第三手选择。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("第三手变阵 · 按参考范围分析")
+        dlg.resize(860, 680)
+        box = QVBoxLayout(dlg)
+        choice = QComboBox()
+        for pair in groups:
+            choice.addItem(" → ".join(pair))
+        box.addLayout(
+            line(
+                "我方前两手",
+                choice,
+                None,
+                label("仅用对手前两手作比较", "note"),
+            )
+        )
+        notes = QPlainTextEdit()
+        notes.setReadOnly(True)
+        notes.setStyleSheet(
+            "QPlainTextEdit{padding:12px;background:white;border:none;font-size:11pt}"
+        )
+        box.addWidget(notes, 1)
+        state = label("", "note")
+        box.addWidget(state)
+        key = QLineEdit()
+        key.setEchoMode(QLineEdit.EchoMode.Password)
+        key.setPlaceholderText("本次密钥或 IMASTER_API_KEY")
+        submit = button("提炼机制假设", dlg.accept, True)
+        box.addLayout(line(key, submit, button("关闭", dlg.reject)))
+
+        def update():
+            data, analysis = list(groups.values())[choice.currentIndex()]
+            notes.setPlainText(compare.describe(data, analysis))
+            allowed = analysis is None and bool(compare.prompt_groups(data))
+            submit.setVisible(allowed)
+            key.setVisible(allowed)
+            if analysis is not None:
+                state.setText(
+                    "已缓存 · 假设不代表主播意图或因果关系。出现来源分歧时，实战只显示分歧。"
+                )
+            elif allowed:
+                state.setText(
+                    "可将分组次数、匿名录像编号、禁选和技能资料发送给 api.siyan.cc.cd 提炼假设。一次请求，可能产生费用。"
+                )
+            else:
+                state.setText("暂无同组两场候选记录，保留本地观察。")
+
+        choice.currentIndexChanged.connect(update)
+        update()
+        dlg.finished.connect(dlg.deleteLater)
+        if dlg.exec():
+            secret = key.text().strip() or os.getenv("IMASTER_API_KEY", "").strip()
+            key.clear()
+            if not secret:
+                self.note.setText("跨局提炼需要提供模型密钥。")
+                return
+            report, _ = list(groups.values())[choice.currentIndex()]
+            self.run_batch(Comparison(self.path, report, secret))
+
+    def start_learning(self):
+        ready = {r["id"] for r in self.overlay.rows if history.ready(r)}
+        ids = [r["id"] for r in self.listing if r["id"] in ready]
+        if not ids:
+            self.note.setText("当前列表没有已导入且阵容完整的对局。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("学习打法")
+        dlg.setFixedWidth(500)
+        box = QVBoxLayout(dlg)
+        scope = QComboBox()
+        i = self.table.currentRow()
+        if i >= 0 and self.listing[i]["id"] in ids:
+            mid = self.listing[i]["id"]
+            scope.addItem(f"选中一场 · #{mid}", [mid])
+        scope.addItem(f"当前列表 · {len(ids)} 场完整阵容", ids)
+        box.addWidget(scope)
+        box.addWidget(
+            label(
+                "首次使用会下载约 164 MB 语音模型。本机提取语音和开局画面，已保存的局次将跳过对应阶段。",
+                "note",
+            )
+        )
+        ai = QCheckBox("调用 " + coach.MODEL + " 提炼打法")
+        box.addWidget(ai)
+        paired = QCheckBox("同一录像的相近对局两局一组，共用机制资料")
+        paired.setChecked(True)
+        paired.setEnabled(False)
+        ai.toggled.connect(paired.setEnabled)
+        box.addWidget(paired)
+        upgrade = QCheckBox("更新尚未使用当前机制库的旧卡（会再次计费）")
+        upgrade.setEnabled(False)
+        ai.toggled.connect(upgrade.setEnabled)
+        box.addWidget(upgrade)
+        box.addWidget(
+            label(
+                "勾选后，首次下载社区机制资料。每局向 api.siyan.cc.cd 发送阵容、相关技能、部分转写、行动条和开局裁图，可能产生费用。原始音视频不上传。",
+                "note",
+            )
+        )
+        secret = QLineEdit()
+        secret.setEchoMode(QLineEdit.EchoMode.Password)
+        secret.setPlaceholderText("本次 API 密钥（或环境变量 IMASTER_API_KEY）")
+        secret.setEnabled(False)
+        ai.toggled.connect(secret.setEnabled)
+        box.addWidget(secret)
+        start = button("开始学习", dlg.accept, True)
+        box.addLayout(line(None, button("取消", dlg.reject), start))
+        dlg.finished.connect(dlg.deleteLater)
+        if not dlg.exec():
+            return
+        key = None
+        if ai.isChecked():
+            key = secret.text().strip() or os.getenv("IMASTER_API_KEY", "").strip()
+            secret.clear()
+            if not key:
+                self.note.setText("需要提供模型密钥，或取消勾选进行本地提取。")
+                return
+        self.run_batch(
+            Learning(self.path, scope.currentData(), key, upgrade.isChecked(), paired.isChecked())
+        )
 
     def edit_source(self):
         rid = self.source.currentData()
@@ -595,6 +881,86 @@ class MainWindow(QMainWindow):
             with history.library(self.path) as db:
                 history.tag(db, rid, *(edit.text().strip() for edit in fields))
             self.reload()
+
+    def show_usage(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("AI 用量 · " + coach.MODEL)
+        dlg.resize(830, 680)
+        box = QVBoxLayout(dlg)
+        source = QComboBox()
+        source.addItem("全部录像与变阵对比", None)
+        for r in self.sources:
+            source.addItem(f"#{r['id']}　{Path(r['path']).name}", r["id"])
+        source.addItem("多份录像的变阵对比", 0)
+        source.setCurrentIndex(max(0, source.findData(self.source.currentData())))
+        recent = QCheckBox("仅最近一次有请求的批次")
+        box.addLayout(line(label("AI 用量", "title"), None, source, recent))
+        totals = label("", "brand")
+        box.addWidget(totals)
+        details = QPlainTextEdit()
+        details.setReadOnly(True)
+        details.setStyleSheet("QPlainTextEdit{padding:10px;background:white;border:none}")
+        box.addWidget(details, 1)
+        with history.library(self.path) as db:
+            rate = usage.rates(db, coach.MODEL)
+        box.addWidget(label("参考单价 · 每百万 Token（可选）"))
+        form = QGridLayout()
+        fields = []
+        for col, (title, field) in enumerate(
+            [
+                ("币种", "currency"),
+                ("普通输入", "input_rate"),
+                ("缓存输入", "cached_rate"),
+                ("输出", "output_rate"),
+            ]
+        ):
+            entry = QLineEdit(str(rate[field]) if rate else ("CNY" if not col else ""))
+            fields.append(entry)
+            form.addWidget(label(title, "note"), 0, col)
+            form.addWidget(entry, 1, col)
+        box.addLayout(form)
+        box.addWidget(
+            label(
+                "按当前单价重算所选历史请求。若输入不分档，两项输入填相同单价。跨录像对比单独统计。",
+                "note",
+            )
+        )
+
+        def refresh():
+            with history.library(self.path) as db:
+                items = usage.calls(db, recording=source.currentData(), last=recent.isChecked())
+                pricing = usage.rates(db, coach.MODEL)
+            lines = usage.describe(items, pricing).splitlines()
+            totals.setText(lines[0] if items else "暂无用量记录")
+            details.setPlainText("\n".join(lines[1:] if items else lines))
+
+        def update_rates(clear):
+            try:
+                prices = None if clear else [float(e.text()) for e in fields[1:]]
+                with history.library(self.path) as db:
+                    usage.set_rates(db, coach.MODEL, fields[0].text(), prices)
+            except ValueError:
+                QMessageBox.warning(dlg, "单价", "请填入币种和三个非负数字。")
+                return
+            if clear:
+                for field in fields[1:]:
+                    field.clear()
+            refresh()
+
+        source.currentIndexChanged.connect(refresh)
+        recent.toggled.connect(refresh)
+        box.addLayout(
+            line(
+                button("刷新", refresh),
+                None,
+                button("清除单价", lambda: update_rates(True)),
+                button("保存单价", lambda: update_rates(False), True),
+                button("关闭", dlg.accept),
+            )
+        )
+        refresh()
+        dlg.finished.connect(dlg.deleteLater)
+        dlg.exec()
 
     def settings(self):
         dlg = QDialog(self)
@@ -643,7 +1009,11 @@ class MainWindow(QMainWindow):
     def start_batch(self, paths):
         if not paths or self.batch or self.watch:
             return
-        self.batch = Batch(self.path, paths, self.player.text().strip())
+        self.run_batch(Batch(self.path, paths, self.player.text().strip()))
+
+    def run_batch(self, worker):
+        self.batch = worker
+        self.progress.setRange(0, 0 if isinstance(worker, (Learning, Comparison)) else 100)
         self.progress.show()
         self.batch.message.connect(self.show_progress)
         self.batch.updated.connect(self.reload)
@@ -653,12 +1023,15 @@ class MainWindow(QMainWindow):
 
     def show_progress(self, txt, percent):
         self.note.setText(txt)
-        self.progress.setValue(percent)
+        if percent >= 0:
+            self.progress.setValue(percent)
 
     def control_state(self):
         self.add.setEnabled(not self.batch and not self.watch)
         self.folder.setEnabled(not self.batch and not self.watch)
         self.recheck.setEnabled(not self.batch and not self.watch)
+        self.study_btn.setEnabled(not self.batch and not self.watch)
+        self.compare_btn.setEnabled(not self.batch and not self.watch)
         for w in (self.selector, self.choose):
             w.setEnabled(not self.watch)
         self.launch.setText("停止识别" if self.watch else "开始识别")
@@ -670,7 +1043,12 @@ class MainWindow(QMainWindow):
         self.reload()
         self.control_state()
         if worker.errors:
-            QMessageBox.warning(self, "导入失败", "\n".join(worker.errors))
+            if isinstance(worker, (Learning, Comparison)):
+                with history.library(self.path) as db:
+                    self.note.setText(
+                        "后台任务中断 · " + usage.brief(db, coach.MODEL, worker.run_id)
+                    )
+            QMessageBox.warning(self, "后台任务失败", "\n".join(worker.errors))
         worker.deleteLater()
 
     def stop_watch(self):

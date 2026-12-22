@@ -91,6 +91,8 @@ class Tracker:
         phase = vision.phase(frame)
         if phase not in ("pick", "ban"):
             if self.game:
+                if phase == "doors" and self.game.shown == 4 and self.game.complete():
+                    self.game.shown = 5
                 if ms - self.last_bp > 2500:
                     self.stage = "battle"
                 result = vision.settlement(frame)

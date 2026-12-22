@@ -277,6 +277,15 @@ wheels = [
 ]
 
 [[package]]
+name = "sherpa-onnx"
+version = "1.12.40"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/74/7e75912344eb26a24e501ec5d8f966a2f80895d419cc45d4758a4dc29c38/sherpa_onnx-1.12.40.tar.gz", hash = "sha256:08b7234679606c3d3f68d579382e312a5394fcbb7a72e91992ffff47ce877663", size = 903239 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8b/bd/21d872c4906b4b78a46542730e25aabfb90443e581f5e9fb754e9e17eb64/sherpa_onnx-1.12.40-cp313-cp313-win_amd64.whl", hash = "sha256:53bc91904e043e4751ffe652462c1ad29951f79aaacaf599544d9a1e19562c59", size = 2168955 },
+]
+
+[[package]]
 name = "shiboken6"
 version = "6.12.1"
 source = { registry = "https://pypi.org/simple" }
@@ -329,6 +338,7 @@ dependencies = [
     { name = "pyside6-essentials", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
     { name = "rapidfuzz", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
     { name = "rapidocr-onnxruntime", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
+    { name = "sherpa-onnx", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
     { name = "windows-capture", marker = "platform_machine == 'AMD64' and sys_platform == 'win32'" },
 ]
 
@@ -342,11 +352,12 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "numpy", specifier = ">=2.1,<2.4" },
-    { name = "onnxruntime", specifier = ">=1.20,<1.26" },
+    { name = "onnxruntime", specifier = ">=1.25,<1.26" },
     { name = "opencv-python", specifier = "==4.11.0.86" },
     { name = "pyside6-essentials", specifier = ">=6.8,<6.13" },
     { name = "rapidfuzz", specifier = ">=3.10,<4" },
     { name = "rapidocr-onnxruntime", specifier = "==1.4.4" },
+    { name = "sherpa-onnx", specifier = "==1.12.40" },
     { name = "windows-capture", marker = "sys_platform == 'win32'", specifier = ">=2.0.1,<3" },
 ]
 

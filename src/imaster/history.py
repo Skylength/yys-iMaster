@@ -1,5 +1,6 @@
 """录像、原始证据和人工结论分开保存。所有手次只在这里转换一次 ID。"""
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -30,6 +31,21 @@ CREATE TABLE IF NOT EXISTS templates(
  match_id INTEGER, slot INTEGER, side INTEGER, icon BLOB,
  PRIMARY KEY(match_id,slot,side), FOREIGN KEY(match_id,slot,side) REFERENCES picks(match_id,slot,side));
 CREATE INDEX IF NOT EXISTS evidence_slot ON observations(match_id,slot,side);
+CREATE TABLE IF NOT EXISTS studies(
+ match_id INTEGER PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+ transcript TEXT, opening TEXT, storyboard BLOB, lesson TEXT, model TEXT);
+CREATE TABLE IF NOT EXISTS comparisons(
+ digest TEXT PRIMARY KEY, report TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS model_calls(
+ id INTEGER PRIMARY KEY, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ run TEXT NOT NULL, stage TEXT NOT NULL, model TEXT NOT NULL, recording_id INTEGER,
+ match_ids TEXT, status TEXT NOT NULL, http_status INTEGER,
+ input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER,
+ cached_tokens INTEGER, reasoning_tokens INTEGER, image_tokens INTEGER);
+CREATE INDEX IF NOT EXISTS calls_source ON model_calls(recording_id,id);
+CREATE TABLE IF NOT EXISTS model_rates(
+ model TEXT PRIMARY KEY, currency TEXT NOT NULL,
+ input_rate REAL NOT NULL, cached_rate REAL NOT NULL, output_rate REAL NOT NULL);
 """
 
 
@@ -188,6 +204,7 @@ def correct(db, mid, mode, bans, ours, theirs, result):
     if mode == "BAN" and set(filter(None, bans)).intersection(ours + theirs):
         raise ValueError("上阵式神与禁选冲突")
     with db:
+        changed = db.execute("SELECT mode FROM matches WHERE id=?", (mid,)).fetchone()[0] != mode
         db.execute("UPDATE matches SET mode=?,result=?,manual=1 WHERE id=?", (mode, result, mid))
         for side, choices in enumerate((ours, theirs)):
             for i, name in enumerate([bans[side], *choices]):
@@ -198,7 +215,10 @@ def correct(db, mid, mode, bans, ours, theirs, result):
                     (unit(name), *key, unit(name)),
                 )
                 if change.rowcount:
+                    changed = True
                     db.execute("DELETE FROM templates WHERE match_id=? AND slot=? AND side=?", key)
+        if changed:
+            db.execute("UPDATE studies SET lesson=NULL,model=NULL WHERE match_id=?", (mid,))
 
 
 def templates(db):
@@ -240,3 +260,48 @@ def recheck(db):
             changes,
         )
     return len(changes)
+
+
+def study(db, mid):
+    row = db.execute("SELECT * FROM studies WHERE match_id=?", (mid,)).fetchone()
+    if row is None:
+        return {}
+    result = dict(row)
+    for key in ("transcript", "opening", "lesson"):
+        if result[key] is not None:
+            result[key] = json.loads(result[key])
+    return result
+
+
+def save_transcript(db, mid, lines):
+    with db:
+        db.execute(
+            """INSERT INTO studies(match_id,transcript) VALUES(?,?)
+            ON CONFLICT(match_id) DO UPDATE SET transcript=excluded.transcript, lesson=NULL, model=NULL""",
+            (mid, json.dumps(lines, ensure_ascii=False)),
+        )
+
+
+def save_opening(db, mid, opening, storyboard):
+    with db:
+        db.execute(
+            """INSERT INTO studies(match_id,opening,storyboard) VALUES(?,?,?)
+            ON CONFLICT(match_id) DO UPDATE SET opening=excluded.opening,storyboard=excluded.storyboard,
+            lesson=NULL, model=NULL""",
+            (mid, json.dumps(opening, ensure_ascii=False), storyboard),
+        )
+
+
+def save_lesson(db, mid, lesson, model):
+    with db:
+        db.execute(
+            "UPDATE studies SET lesson=?,model=? WHERE match_id=?",
+            (json.dumps(lesson, ensure_ascii=False), model, mid),
+        )
+
+
+def lessons(db):
+    return {
+        r[0]: json.loads(r[1])
+        for r in db.execute("SELECT match_id,lesson FROM studies WHERE lesson IS NOT NULL")
+    }
