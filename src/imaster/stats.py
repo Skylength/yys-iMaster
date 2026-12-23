@@ -59,6 +59,8 @@ def recommend(rows, mode, bans, ours, theirs):
             return []
         query_bans = (bans[0], bans[1])
         banned = {bans[0], bans[1]}
+        if banned.intersection(ours) or banned.intersection(theirs):
+            return []
     else:
         query_bans = None
         banned = set()
@@ -70,13 +72,15 @@ def recommend(rows, mode, bans, ours, theirs):
 
     exact_rows = []
     unordered_rows = []
+    other_bans = []
     for row in rows:
         if row["mode"] != mode:
             continue
-        if mode == "BAN":
-            row_bans = row["bans"]
-            if len(row_bans) != 2 or row_bans[0] != query_bans[0] or row_bans[1] != query_bans[1]:
-                continue
+        if mode == "BAN" and (len(row["bans"]) != 2 or not all(row["bans"])):
+            continue
+        same_bans = mode != "BAN" or tuple(row["bans"]) == query_bans
+        if not same_bans and depth < 3:
+            continue
         row_ours = tuple(row["ours"][:depth])
         row_theirs = tuple(row["theirs"][:depth])
         if not any(
@@ -88,10 +92,20 @@ def recommend(rows, mode, bans, ours, theirs):
             continue
         if any(name is None for name in row_ours) or any(name is None for name in row_theirs):
             continue
-        if row_ours == query_ours and row_theirs == query_theirs:
+        if depth >= 3:
+            # 三手亮齐按双方已亮组合匹配，保留重复式神。第四手亮齐也要匹配它。
+            if sorted(row_ours) == sorted_ours and sorted(row_theirs) == sorted_theirs:
+                (unordered_rows if same_bans else other_bans).append(row)
+        elif row_ours == query_ours and row_theirs == query_theirs:
             exact_rows.append(row)
         elif sorted(row_ours) == sorted_ours and sorted(row_theirs) == sorted_theirs:
             unordered_rows.append(row)
+
+    if depth >= 3:
+        group = _group("lineup", unordered_rows, depth, banned) or _group(
+            "other_bans", other_bans, depth, banned
+        )
+        return [group] if group else []
 
     groups = []
     exact_group = _group("exact", exact_rows, depth, banned)

@@ -63,6 +63,7 @@ def main():
     query.add_argument("--ban", nargs=2)
     query.add_argument("--ours", nargs="*", default=[])
     query.add_argument("--theirs", nargs="*", default=[])
+    query.add_argument("--guide", action="store_true", help="分开展示录像统计与导图参考")
     for command in (query, compare_cmd):
         for field in ("player", "team", "patch"):
             command.add_argument("--" + field, default="")
@@ -161,15 +162,13 @@ def main():
                         print(usage.brief(db, coach.MODEL, run), file=sys.stderr)
                 print(compare.describe(report, notes))
                 return 0
-            print(
-                json.dumps(
-                    recommend(
-                        rows, "BAN" if args.ban else "NO_BAN", args.ban, args.ours, args.theirs
-                    ),
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            state = ("BAN" if args.ban else "NO_BAN", args.ban, args.ours, args.theirs)
+            result = recommend(rows, *state)
+            if args.guide:
+                from .guide import hints
+
+                result = {"history": result, "guide": hints(*state)}
+            print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
         files = videos(args.paths)
         if not files:

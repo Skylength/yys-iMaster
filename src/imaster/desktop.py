@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import coach, compare, history, importer, learn, live, review, stats, usage
+from . import coach, compare, guide, history, importer, learn, live, review, stats, usage
 from .vision import ROSTER
 
 STYLE = """
@@ -438,12 +438,24 @@ class Overlay(QWidget):
             return
         self.stage.setText(f"准备第 {n + 1} 手")
         groups = stats.recommend(self.rows, d["mode"], d["bans"], d["ours"], d["theirs"])
-        if not groups:
+        tips = guide.hints(d["mode"], d["bans"], d["ours"], d["theirs"])
+        if not groups and not tips:
             self.body.setText("暂无相似对局" if self.rows else "请先导入录像或调整参考范围")
             return
         parts = []
+        if tips:
+            parts.append(f'<font color="#ffcb91">禅吞 Qzz 导图节选 · 第 {n + 1} 手</font>')
+            parts.extend(escape(tip) for tip in tips)
+            if not groups:
+                parts.append("当前范围无匹配录像")
+        titles = {
+            "exact": "顺序相同",
+            "unordered": "仅顺序不同",
+            "lineup": "双方组合相同 · 不限顺序",
+            "other_bans": "不同禁选 · 仅看历史选牌",
+        }
         for g in groups:
-            parts.append("<b>" + ("顺序相同" if g["kind"] == "exact" else "仅顺序不同") + "</b>")
+            parts.append("<b>" + titles[g["kind"]] + "</b>")
             for key, title, color in [
                 ("ours", "我方参考", "#72decf"),
                 ("theirs", "对手预测", "#ffbb8f"),
@@ -457,7 +469,7 @@ class Overlay(QWidget):
                         parts.append(f"{c['name']}　仅 1 例 · #{c['ids'][0]}")
                         continue
                     s = f"{c['name']}　{c['count']}/{c['total']} ({c['count'] / c['total']:.0%})"
-                    if key == "ours" and c["known"]:
+                    if key == "ours" and c["known"] and g["kind"] != "other_bans":
                         s += f"　胜 {c['wins']}/{c['known']}"
                     parts.append(s)
             parts.append("")
