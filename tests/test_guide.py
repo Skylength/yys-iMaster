@@ -10,7 +10,7 @@ PHOENIX = [*ZEN, "百羽凤凰火"]
 TRIO = ["葛叶", "思金神", "笼梦祸津神"]
 
 
-def test_all_six_orders_pool_the_same_nine_games(tmp_path):
+def test_all_six_orders_pool_the_same_games(tmp_path):
     source = Path(__file__).parents[1] / "samples" / "experience.sqlite3"
     with history.library(shutil.copyfile(source, tmp_path / "test.sqlite3")) as db:
         rows = history.games(db)
@@ -20,7 +20,7 @@ def test_all_six_orders_pool_the_same_nine_games(tmp_path):
             assert len(groups) == 1 and groups[0]["kind"] == "lineup"
             assert {x["name"]: x["ids"] for x in groups[0]["ours"]} == {
                 "鬼金羊": [25, 72, 85, 88],
-                "阎魔": [99, 113, 138, 146],
+                "阎魔": [99, 113, 138, 146, 180, 222],
                 "大夜摩天阎魔": [77],
             }
 

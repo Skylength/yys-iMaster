@@ -34,7 +34,8 @@ def test_sample_excludes_private_data(sample):
 def test_sample_works_offline(sample):
     rows = history.games(sample, completed_only=True)
     lessons = history.lessons(sample)
-    assert len(rows) == 165
+    assert len(history.sources(sample)) == 8
+    assert len(rows) == 268
     assert len(lessons) == 155
     assert sum(bool(card["goal"]) for card in lessons.values()) == 154
     for row in rows:
@@ -43,11 +44,15 @@ def test_sample_works_offline(sample):
             assert review.note(row, history.study(sample, mid))
             if lessons[mid]["goal"]:
                 assert coach.lookup(rows, lessons, row)
-    report = compare.build(rows)
-    notes = compare.cached(sample, report)
-    assert len(notes["findings"]) == 13
-    assert compare.describe(report, notes)
+    for count, expected in [(3, 11), (4, 12), (5, 13)]:
+        report = compare.build([r for r in rows if r["recording_id"] <= count])
+        notes = compare.cached(sample, report)
+        assert len(notes["findings"]) == expected
+        assert compare.describe(report, notes)
+    full = compare.build(rows)
+    assert compare.cached(sample, full) is None
+    assert compare.describe(full)
     sessions = learn.sessions(sample)
-    assert len(sessions) == 157
+    assert len(sessions) == 258
     learn.extract(sample, sessions)
     assert learn.distill(sample, sessions, "") == 0
